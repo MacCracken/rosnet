@@ -5,6 +5,10 @@
 
 ## Version
 
+**1.4.2 — 2026-12-21 (cyrius 6.7.24).** No source change: both bundles give the
+same bits on x86_64 and aarch64. A build with `lib/math.cyr` in scope warns that
+`f64_is_finite` is defined twice; the two answer alike.
+
 **1.4.1 — 2026-11-09 (AVX2 for the packed kernels).** `linear_fwd`, linear_bwd's
 dW, `t_scale` and `t_add_into` run 4 lanes wide on an AVX2 CPU (`vmulpd` +
 `vaddpd`, the same bits; aarch64 unchanged). A mixed training step is 3.1%
@@ -55,9 +59,9 @@ the CPU oracle in attn11's 12-test GPU suite. **0.1.1** — scaffolded
 
 ## Toolchain
 
-- **Cyrius pin**: `6.7.18` (in `cyrius.cyml [package].cyrius`), the latest
-  release, since 2026-11-09. `lib/` byte-matches the 6.7.18 snapshot (113
-  files).
+- **Cyrius pin**: `6.7.24` (in `cyrius.cyml [package].cyrius`), the last
+  6.7.x release, since 2026-12-21 (1.4.2). `lib/` byte-matches the 6.7.24
+  snapshot (124 files).
 - **Consumer floor**: the CPU bundle compiles (and matches the golden dump) at
   cyrius 6.6.2; the GPU bundle needs **≥ 6.6.19** in the consumer (its
   distlib-written `include "lib/mabda.cyr"` prelude fails on 6.6.2 – 6.6.18).
@@ -66,8 +70,8 @@ the CPU oracle in attn11's 12-test GPU suite. **0.1.1** — scaffolded
   `cyrius.lock` and run `cyrius deps` again (the lock keeps the old pin
   fail-closed) → `cyrius distlib` + `cyrius distlib gpu`. Commit the pin,
   `lib/` and `cyrius.lock` together, or CI's `cyrius deps` fails.
-- `lib/` is exactly the 6.7.18 snapshot plus `lib/tyche.cyr`; `cyrius.lock`
-  records 114 files. (`lib/agnosys.cyr`, a scaffold-era orphan `lib sync` never
+- `lib/` is exactly the 6.7.24 snapshot plus `lib/tyche.cyr`; `cyrius.lock`
+  records 125 files. (`lib/agnosys.cyr`, a scaffold-era orphan `lib sync` never
   pruned, was removed in 1.2.2 with the maintainer's go-ahead.) After a pin bump,
   check for files the new snapshot no longer ships: `lib sync --full` copies
   but does not prune.
@@ -91,9 +95,9 @@ the CPU oracle in attn11's 12-test GPU suite. **0.1.1** — scaffolded
   `_gpu_dispatch` (sticky on failure); outputs read back after the last dispatch.
 - `src/main.cyr` — smoke demo (`main()` + `SYS_EXIT`; excluded from the bundle).
 
-CPU `[lib]` bundle → `dist/rosnet.cyr` (726 lines, v1.4.1; sidecar
+CPU `[lib]` bundle → `dist/rosnet.cyr` (726 lines, v1.4.2; sidecar
 `dist/rosnet.deps` = syscalls, string, fmt, alloc, simd); GPU profile →
-`dist/rosnet-gpu.cyr` (2551 lines, v1.4.1; sidecar = mabda, math, result,
+`dist/rosnet-gpu.cyr` (2551 lines, v1.4.2; sidecar = mabda, math, result,
 ganita, syscalls, string). Regenerate with `cyrius distlib --all`; verify with
 `cyrius distlib --all --check`. Since 1.2.2 the GPU bundle needs no symbol from
 its consumer beyond mabda.
@@ -141,7 +145,7 @@ Direct (declared in `cyrius.cyml`):
 
 ## Next
 
-Nothing is scheduled past 1.4.1. Next come the demand-gated 1.x minors
+Nothing is scheduled past 1.4.2. Next come the demand-gated 1.x minors
 (wideners, quantized dtypes, numerical releases, strided conv via a different
 layout) and a 2.0.0 backlog nothing yet forces. Carried over to attn11: cyrius
 ≥ 6.6.19, and two `expect_fb` lines → `run_shape` for rosnet ≥ 1.4.0. See

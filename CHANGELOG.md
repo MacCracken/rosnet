@@ -4,6 +4,17 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+## [1.4.2] - 2026-12-21
+
+### Changed
+
+- **Toolchain: cyrius `6.7.18` → `6.7.24`**, the last 6.7.x release. `lib/` is the full 6.7.24 snapshot plus `lib/tyche.cyr` and `cyrius.lock` is regenerated.
+  No source change: both bundles differ only in their version line, and the suite and the fuzz harness give the same
+  results on x86_64 and aarch64.
+- **A build now warns `duplicate fn 'f64_is_finite'`** when `lib/math.cyr` is in scope: cyrius 6.7.21's
+  `math` defines the same name. rosnet's definition is the one that runs, and the two answer alike for
+  every input (both test for an all-ones exponent). `--strict` refuses the pair.
+
 ## [1.4.1] - 2026-11-09
 
 AVX2 for the packed kernels, adopted after the 1.4.0 measurement. No API change,

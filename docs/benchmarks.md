@@ -149,3 +149,23 @@ again on a CPU with wider vectors.
 
 1×1 kernels have no run of taps, so at stride 1 they stay with the row kernel. They are a matrix product per position;
 nobody has asked for that yet.
+
+## 1.4.4 — dx of `linear_bwd` by blocks (2026-12-30)
+
+`linear_bwd` holds the four chains of up to 64 dx elements side by side and adds to all of them with one packed
+multiply-add (CHANGELOG). cyrius 6.7.24, the same box, load 4, both versions alternating, median of 5: 64×768×768 44.5 →
+29.2 ms, 16×768×768 10.6 → 7.9 ms, the training step 70.5 → 57.8 ms.
+
+**The dx part alone,** old against new in one program, best of alternating rounds; 100 is the old speed:
+
+| Rows, by outputs, 512 inputs | 4 | 10 | 16 | 32 | 64 | 131 | 512 |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| 4 | 95 | 94 | 86 | 90 | 94 | 97 | 97 |
+| 8 | 92 | 101 | 104 | 117 | 117 | 123 | 170 |
+| 16 | 99 | 116 | 117 | 136 | 136 | 148 | 161 |
+| 32 | 103 | 181 | 126 | 147 | 163 | 168 | 181 |
+
+**Block sizes.** Eight choices between 80 and 160 KB of stack ran the dx part at 64×768×768 between 1.55 and 1.9 times as fast as
+the old loop; blocks of 128 inputs with only 16 rows were the slowest. 64 inputs, 32 outputs and 32 rows take 80 KB
+and were among the best at every shape tried. The table and these came from a busy host (181 at 32 rows by 10 outputs is
+an outlier): trust the direction, not the last digit.

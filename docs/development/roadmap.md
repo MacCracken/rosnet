@@ -40,62 +40,7 @@ on x86_64, unless the item says more.
 
 ## Start here
 
-### 1. `linear_bwd`: compute dx through a transposed tile of W, same bits
-
-**Today.** `linear_bwd` takes 41.94 ms at 64×768×768 against 11.40 ms for
-`linear_fwd` (1.4.1). Most of it is dx: four running sums through one memory
-slot, four elements per call, so each step waits for the last.
-
-**Approach.** Keep the four chains, because that shape is the result's bits, and
-run them for many k at once. Copy 128 rows of W into a transposed tile. For each
-n, one packed multiply-add over k adds dy[m,n] · W[k,n] to chain n mod 4. Then
-combine the chains and add the scalar tail exactly as today. Each dx element
-adds the same terms in the same order.
-
-Measured 2026-12-22 on x86_64, quiet, same bits on every shape tried (dx only,
-tile of 128 rows):
-
-| Shape | today | new |
-|---|---:|---:|
-| 64×768×768 | 30.6 ms | 17.5 ms |
-| 64×128×131 | 1,000 µs | 605 µs |
-| 16×768×768 | 7.3 ms | 4.7 ms |
-| 8×768×768 | 3.6 ms | 2.9 ms |
-| 4×768×768 | 1.90 ms | **2.13 ms** |
-| 1×768×768 | 473 µs | **1,407 µs** (the tile is copied for one row) |
-
-"Today" in the first two rows is the whole call less its dW part; the other rows
-were timed alone. By that arithmetic the whole call at 64×768×768 would go from
-41.5 to about 28 ms (−32 %). A busy run gave −25 % (48.1 to about 36). The new
-`linear_bwd` was not assembled and timed as one call.
-
-**Decide while writing it:**
-
-- *Row count.* Keep today's loop for small M. The tile pays from about six rows;
-  eight is a safe threshold.
-- *Tile size.* 128 × N doubles in a module buffer. A tile of 64 rows needs half
-  the memory and was within 5 % (18.4 against 17.5 ms). Bound it, and leave shapes
-  past the bound on today's loop.
-- *Without AVX2.* On SSE2 use `f64v_axpy`. On aarch64 today's chain is a fused
-  `f64v_fmadd`, so either keep today's loop there or use `f64v_axpy`, which is
-  also fused.
-- *Its own function*, as `_ln_bwd_dW` is. Extra locals inside `linear_bwd` made
-  its dx loop 8 % slower in 1.4.1.
-
-**First step.** Move the dx loop of `linear_bwd` into its own function,
-unchanged, and confirm the golden dump. Then add the tile version beside it.
-
-**Done when.** The golden dump is byte-identical on both targets. `fz_linear` in
-`tests/rosnet.fcyr` reaches the new path: today it draws at most 5 rows and 11
-columns of x, too few for the threshold or for a full tile. The
-`linear_bwd 64x768x768` row falls by at least 20 %. New rows at M = 1, 4 and 16
-show no loss at the chosen threshold. An attn11 training run writes the same
-checkpoint.
-
-**Tried.** Interleaving eight rows of W without the copy: 34 ms for dx, slower than
-today's 30.6. Not worth its code.
-
-### 2. Stop defining `f64_is_finite` twice
+### 1. Stop defining `f64_is_finite` twice
 
 **Today.** The stdlib's `math` has defined the same name since cyrius 6.7.21.
 Every build with both in scope warns, and `--strict` refuses the pair (CHANGELOG
@@ -246,8 +191,8 @@ them. Then promote them from anukūlana's importer.
 Each is its own minor under the rules above. **Waits for** a consumer that is
 throughput-blocked and accepts the moved bits.
 
-- **A wider `linear_bwd` dx reduction** (more chains). Do the transposed tile
-  first: it gains a quarter to a third and moves nothing.
+- **A wider `linear_bwd` dx reduction** (more chains). Little is left to gain: since
+  the turned tile, one step already adds to 64 elements at once.
 - **Packed `t_axpy` through `f64v_axpy`.** It would bring aarch64's fused
   multiply-add to an op that rounds alike on both targets today. `f64v_scale`
   then `f64v_add` through a small buffer, as in `_conv2d_fwd_s1`, should keep the

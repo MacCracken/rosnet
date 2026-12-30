@@ -5,6 +5,10 @@
 
 ## Version
 
+**1.4.4 — 2026-12-30 (dx of `linear_bwd` by blocks).** Up to 64 dx elements at once, from 8
+rows on: `linear_bwd` 64×768×768 takes 29.2 ms for 44.5, a training step 57.8 for 70.5, the
+same bits. No API change.
+
 **1.4.3 — 2026-12-30 (convolutions across channels).** `conv2d_fwd` at stride 2 and up, and
 `conv2d_bwd` at any stride, put the channel innermost where that is quicker: 3.1× on the
 strided bench rows, 2.1× to 2.9× on the stride-1 backward rows, the same bits. attn11's
@@ -90,7 +94,8 @@ the CPU oracle in attn11's 12-test GPU suite. **0.1.1** — scaffolded
   `tget`/`tset`/`ff`, `t_axpy`/`t_add_into`/`t_scale`/`t_sum`, `f64_is_finite`,
   `t_randn`). `t_scale` / `t_add_into` packed (`f64v_scale` / `f64v_add`).
 - `src/linear.cyr` — dense matmul + gradient (`linear_fwd`/`linear_bwd`);
-  `linear_fwd` and dW one `f64v_axpy` per row step; dx a 4-lane `f64v_fmadd` chain.
+  `linear_fwd` and dW one `f64v_axpy` per row step; dx four chains, for up to 64
+  k at once from 8 rows on, else one element at a time.
 - `src/conv.cyr` — conv2d/conv1d fwd+bwd (1.1 additive; per-axis stride/pad);
   packed along the output row (SW = 1) or across the channels, chosen by shape;
   plain loops for the rest. Scratch is fn-local, at most 66 KB of stack.
@@ -101,9 +106,9 @@ the CPU oracle in attn11's 12-test GPU suite. **0.1.1** — scaffolded
   `_gpu_dispatch` (sticky on failure); outputs read back after the last dispatch.
 - `src/main.cyr` — smoke demo (`main()` + `SYS_EXIT`; excluded from the bundle).
 
-CPU `[lib]` bundle → `dist/rosnet.cyr` (1183 lines, v1.4.3; sidecar
+CPU `[lib]` bundle → `dist/rosnet.cyr` (1294 lines, v1.4.4; sidecar
 `dist/rosnet.deps` = syscalls, string, fmt, alloc, simd); GPU profile →
-`dist/rosnet-gpu.cyr` (2551 lines, v1.4.3; sidecar = mabda, math, result,
+`dist/rosnet-gpu.cyr` (2551 lines, v1.4.4; sidecar = mabda, math, result,
 ganita, syscalls, string). Regenerate with `cyrius distlib --all`; verify with
 `cyrius distlib --all --check`. Since 1.2.2 the GPU bundle needs no symbol from
 its consumer beyond mabda.
@@ -115,7 +120,7 @@ its consumer beyond mabda.
   known-answer, conv1d parity (fwd + bwd), storage, and every optimized kernel
   against the plain-loop oracles in `tests/reference.cyr`, on both the AVX2 and
   the SSE2 path (`_rosnet_force_sse2`, test-only), plus the two paths compared
-  bit for bit. **86/86** on x86_64, **95/95** on aarch64 (qemu; the linear cases
+  bit for bit. **92/92** on x86_64, **101/101** on aarch64 (qemu; the linear cases
   take the tolerance branch).
 - `tests/gpu_host.tcyr` — the GPU profile's host side, no device: cache
   capacity / full-cache behaviour, key fields, every SPIR-V builder within
@@ -152,7 +157,7 @@ Direct (declared in `cyrius.cyml`):
 
 ## Next
 
-Nothing is scheduled past 1.4.3. Next come the demand-gated 1.x minors
+Nothing is scheduled past 1.4.4. Next come the demand-gated 1.x minors
 (wideners, quantized dtypes, numerical releases, strided conv via a different
 layout) and a 2.0.0 backlog nothing yet forces. Carried over to attn11: cyrius
 ≥ 6.6.19, and two `expect_fb` lines → `run_shape` for rosnet ≥ 1.4.0. See

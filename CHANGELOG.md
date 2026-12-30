@@ -4,6 +4,47 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+## [1.4.4] - 2026-12-30
+
+The backward pass of the matrix product takes a third less time. No API change, and the same bits.
+
+### Changed — faster, same bits
+
+- **`linear_bwd` computes dx for up to 64 inputs at once.** Each dx element is four running sums, and the old loop finished one
+  element before it began the next, so every step waited for the last. Now the four sums of a row of dy are rows themselves,
+  with a slot for each input, and one packed multiply-add adds a term to all of them. For that a tile of W is turned, 32
+  columns by 64 rows at a time. Every element still adds the same terms in the same order.
+- The tile and the sums are fn-local, 80 KB of stack: no heap and no shared state. dx alone is 1.8 to 1.9 times as fast at
+  64×768×768; the trial of 2026-12-22, with a module buffer of 786 KB, had 1.75.
+- It takes over from 8 rows, 16 inputs and 8 outputs on, fitted on 512 shapes. Below that the old loop runs, at the same
+  instruction count.
+- Measured on a Ryzen 7 5800H, both versions alternating in one session, median of 5 (`tests/rosnet.bcyr`):
+
+  | Row | 1.4.3 | now | |
+  |---|---:|---:|---:|
+  | `linear_bwd` 64×768×768 | 44.5 ms | 29.2 ms | 1.5× |
+  | `linear_bwd` 16×768×768 (new row) | 10.6 ms | 7.9 ms | 1.3× |
+  | `linear_bwd` 4×768×768 (new row, the old loop) | 2.8 ms | 2.9 ms | — |
+  | training step (linear and conv, forward and backward) | 70.5 ms | 57.8 ms | 1.2× |
+
+- **In attn11 1.19.1**, 300 training steps at width 64 take 40.4 s of processor time where they took 48.5 s, and 40 steps at
+  width 256 take 98.7 s where they took 125.3 s. The checkpoint files are byte-identical.
+
+### Added
+
+- **Tests that compare the two dx passes bit for bit on every target**, also on aarch64, where the packed multiply-add is
+  fused and the oracle can only be met within a tolerance: six shapes in `tests/rosnet.tcyr` (86 → 92 assertions) and every
+  round of `tests/rosnet.fcyr`, which now draws up to 70 rows and 140 inputs. It drew at most 5 and 11.
+
+### Verified
+
+- 0 of 46,982,319 output words differ from 1.4.3's over 30,000 random shapes on x86_64, and 0 of 6,292,326 over 4,000 on
+  aarch64 under qemu, with ±0, subnormals, very large values and ±Inf among the inputs. Nine planted faults are caught, one
+  of them visible on aarch64 only.
+- The bundle compiles from cyrius 6.6.2 to 6.7.24, with the same results.
+- The suites of akshara, anukūlana, attn11, prajna, rupantara, tarka, tentib and vansh pass with this bundle as before (4,764
+  assertions), with the same output.
+
 ## [1.4.3] - 2026-12-30
 
 Convolutions take a half to a third of their time where the kernel is strided, and in the backward pass at any stride.

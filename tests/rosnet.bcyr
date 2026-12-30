@@ -148,6 +148,22 @@ fn bench_linear_bwd_proj(): i64 {
     return 0;
 }
 
+# linear_bwd at a small batch: M = 16 takes dx by blocks, M = 4 one by one.
+fn bench_linear_bwd_small(M, name): i64 {
+    var x = t_alloc(M * 768); var W = t_alloc(768 * 768); var dy = t_alloc(M * 768);
+    var dx = t_alloc(M * 768); var dW = t_alloc(768 * 768); var db = t_alloc(768);
+    t_fill(x, M * 768, f64_div(ff(1), ff(7)));
+    t_fill(W, 768 * 768, f64_div(ff(1), ff(11)));
+    t_fill(dy, M * 768, f64_div(ff(1), ff(5)));
+    var b = bench_new(name);
+    bench_batch_start(b);
+    var i = 0;
+    while (i < 20) { linear_bwd(x, W, dy, dx, dW, db, M, 768, 768); i = i + 1; }
+    bench_batch_stop(b, 20);
+    bench_report(b);
+    return 0;
+}
+
 fn bench_conv2d(): i64 {
     # an MNIST-class hidden conv layer: 8x8x28x28 -> 8, 3x3, stride 1, pad 1
     var N = 8; var Cin = 8; var H = 28; var W = 28;
@@ -272,6 +288,8 @@ fn main(): i64 {
     bench_conv2d();
     bench_conv1d();
     bench_step();
+    bench_linear_bwd_small(16, "linear_bwd 16x768x768");
+    bench_linear_bwd_small(4, "linear_bwd 4x768x768");
     return 0;
 }
 

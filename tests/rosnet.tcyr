@@ -259,6 +259,16 @@ fn main() {
     paths_case("paths agree 2x5x128 (exactly one chunk)", 2, 5, 128);
     paths_case("paths agree 3x6x4 (one 4-lane group)", 3, 6, 4);
 
+    # dx by blocks against the loop that takes one (m, k) at a time, on every target: 64 k
+    # to a block, 32 n to a tile, 32 m to a pass
+    test_group("linear_bwd dx by blocks vs one by one");
+    dx_case("dx 8x16x8 (the smallest by blocks)", 8, 16, 8);
+    dx_case("dx 33x64x35 (a second pass, a second tile, a tail of 3)", 33, 64, 35);
+    dx_case("dx 40x65x64 (65 k: 33 and 32)", 40, 65, 64);
+    dx_case("dx 9x200x131 (200 k: 64, 64, 36 and 36)", 9, 200, 131);
+    dx_case("dx 12x17x3 (nothing but the tail)", 12, 17, 3);
+    dx_case("dx 65x1x9 (one k)", 65, 1, 9);
+
     test_group("conv fast paths vs 1.2.1 loops");
     conv_ref_case("3x3 pad 1", 2, 3, 6, 7, 4, 3, 3, 1, 1, 1, 1, 1);
     conv_ref_case("row of 300 (3 chunks)", 1, 2, 2, 300, 2, 1, 3, 1, 1, 0, 1, 1);
@@ -351,6 +361,23 @@ fn paths_case(name, M, K, N): i64 {
     _rosnet_force_sse2 = 0;
     var d = bits_diff(y1, y2, M * N) + bits_diff(dx1, dx2, M * K);
     d = d + bits_diff(dW1, dW2, K * N) + bits_diff(db1, db2, N);
+    assert(d == 0, name);
+    return 0;
+}
+
+# dx by blocks must equal the plain dx loop bit for bit on every target, also where the
+# packed multiply-add is fused; and it is what linear_bwd returns.
+fn dx_case(name, M, K, N): i64 {
+    var x = t_alloc(M * K); var W = t_alloc(K * N); var dy = t_alloc(M * N); var dW = t_alloc(K * N);
+    t_randn(W, K * N, f64_from(1)); t_randn(dy, M * N, f64_from(1));
+    var one = t_alloc(M * K); var blk = t_alloc(M * K + 1); var all = t_alloc(M * K);
+    store64(blk + M * K * 8, 77);                    # what lies past the end stays
+    var n4 = N - (N % 4);
+    _ln_bwd_dx(W, dy, one, M, K, N, n4);
+    _ln_bwd_dx_blk(W, dy, blk, M, K, N, n4);
+    linear_bwd(x, W, dy, all, dW, 0, M, K, N);
+    var d = bits_diff(one, blk, M * K) + bits_diff(one, all, M * K);
+    if (load64(blk + M * K * 8) != 77) { d = d + 1; }
     assert(d == 0, name);
     return 0;
 }

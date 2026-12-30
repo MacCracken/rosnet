@@ -122,6 +122,7 @@ fn fz_linear(round): i64 {
     _rosnet_force_sse2 = round % 2;       # alternate the AVX2 and SSE2 paths (1.4.1)
     var M = 1 + rnd_below(5); var K = rnd_below(12); var N = 1 + rnd_below(14);
     if (rnd_below(6) == 0) { N = 120 + rnd_below(200); }   # rows past one 128-lane chunk
+    if (rnd_below(60) == 0) { M = 1 + rnd_below(70); K = 1 + rnd_below(140); N = 1 + rnd_below(70); }   # dx by blocks
     var x = rnd_fill_normal(M * K); var W = rnd_fill_normal(K * N); var dy = rnd_fill_normal(M * N);
     var b = 0; var db = 0; var rdb = 0;
     if (rnd_below(3) != 0) { b = rnd_fill_normal(N); db = t_alloc(N); rdb = t_alloc(N); }
@@ -132,6 +133,9 @@ fn fz_linear(round): i64 {
     var dW = t_alloc(K * N); var rdW = t_alloc(K * N);
     linear_bwd(x, W, dy, dx, dW, db, M, K, N);
     ref_linear_dx(W, dy, rdx, M, K, N);
+    var one = t_alloc(M * K);
+    _ln_bwd_dx(W, dy, one, M, K, N, N - (N % 4));
+    fz_check(bits_diff(dx, one, M * K) == 0, round, "linear_bwd dx != one (m, k) at a time");
     ref_linear_bwd_params(x, dy, rdW, rdb, M, K, N);
     if (_packed_fma_exact() == 1) {
         fz_check(bits_diff(y, ry, M * N) == 0, round, "linear_fwd != oracle");

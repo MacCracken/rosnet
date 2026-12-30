@@ -6,8 +6,8 @@
 
 The API is frozen and audited, and eight repos use it directly (akshara,
 anukūlana, attn11, prajna, rupantara, tarka, tentib, vansh). What limits them is
-speed: a strided convolution runs about 0.22 G multiply-adds a second, the
-matrix product about 3 G.
+speed: a convolution runs about 0.9 G multiply-adds a second, the matrix product
+about 3 G.
 
 To check a change, run `cyrius test tests`, the fuzz harness and the aarch64
 legs as `.github/workflows/ci.yml` runs them, `cyrius distlib --all --check`,
@@ -40,90 +40,7 @@ on x86_64, unless the item says more.
 
 ## Start here
 
-### 1. Strided convolution: vectorize across channels, same bits
-
-**Today.** `conv2d_fwd` and `conv2d_bwd` run scalar loops whenever SW > 1. The
-`conv2d_fwd stride 2` bench row is 4.03 ms (3.1 on a quiet machine), about a
-quarter of the stride-1 rate. attn11's `--vision` and `--hearing` models call both
-at stride 2 on every training step. vansh wrote its own convolution instead: its
-second layer costs 29.6 ms a training step in rosnet and 5.2 ms there
-(`vansh/docs/benchmarks.md`).
-
-**Approach.** Keep the signatures and the NCHW arrays. Inside, make the channel
-the innermost index.
-
-- *Forward:* copy the filters once per call to (ci, kh, kw, co) order. For each
-  output position, start an accumulator of Cout doubles at the bias and add
-  x · (one filter row) to it, tap by tap in today's (ci, kh, kw) order.
-- *Backward, dW:* the same row step across output channels, into a transposed
-  copy that starts from the caller's dW and is written back at the end. db stays
-  the running sum it is today.
-- *Backward, dx:* across input channels. Hold one picture's dx channels-last,
-  visit (co, oh, ow) in today's order, and write it back at the end.
-
-Every value still adds its terms in the same order, so no bit moves.
-
-Measured 2026-12-22, quiet (3×3 filters, pad 1, stride 2, filter copy included),
-with 0 words different from rosnet in y, dx, dW and db over 14 shapes (several
-kernels and paddings, strides 1 to 3, 1 to 64 channels):
-
-| Pictures, channels | forward, today → new | backward, today → new |
-|---|---:|---:|
-| 32 of 12×24, 8 → 16 | 9.3 → 1.9 ms | 17.8 → 4.5 ms |
-| 1 of 12×24, 8 → 16 | 285 → 62 µs | 541 → 151 µs |
-| 8 of 28×28, 8 → 8 (the bench row) | 3.24 → 0.94 ms | 6.21 → 1.96 ms |
-| 8 of 28×28, 1 → 8 | 555 → 194 µs | 905 → 610 µs |
-| 8 of 28×28, 8 → 4 | 1.64 → 0.69 ms | 3.29 → 1.34 ms |
-| 8 of 28×28, 8 → 2 | 808 → 573 µs | 1.60 → 1.02 ms |
-| 8 of 28×28, 8 → 1 | 404 → **556 µs** | 826 → **939 µs** |
-
-Busy runs gave about the same ratios. A trial of this design in a copy of rosnet
-passed `tests/rosnet.tcyr` and 15,000 fuzz rounds on x86_64, and the fuzz rounds
-on aarch64 under qemu (with a scalar multiply and add there), with up to 9 input
-and 19 output channels. The fuzz inputs include ±0, subnormals, 1e300 and ±Inf.
-The trial took the bench row from 3.10 to 1.02 ms.
-
-**Decide while writing it:**
-
-- *Which path when.* Take the new one when SW > 1 and Cout ≥ 2. With one output
-  channel it is slower, so keep the scalar loops. At stride 1 keep
-  `_conv2d_fwd_s1` and `_conv2d_bwd_s1`: they win on wide rows and at Cin = 1
-  (backward 4.6 ms against 6.8). With more input channels the new backward wins
-  at stride 1 too (8 of 28×28, 8 → 8: 16.2 → 7.1 ms), so find the crossover, near
-  Cin = 4, as a separate step.
-- *Scratch.* The filter copy is Cout × Cin × KH × KW doubles with no upper
-  bound, so a fixed function-local buffer cannot hold it. Use one module buffer
-  that grows when a larger shape arrives (the bump allocator never frees), or
-  take Cout in chunks, for example 128. If the allocation is refused, run the
-  scalar loops. The header of `src/conv.cyr` promises "no scratch"; change it.
-- *aarch64.* `f64v_axpy` is fused there, and the convolutions must match x86_64
-  bit for bit. Use `f64v_scale` then `f64v_add`, as `_conv2d_fwd_s1` does.
-- *No bias.* `b` and `db` may be 0, and so may `dx`.
-
-**First step.** Add a private helper beside `_conv2d_fwd_s1`, call it from
-`conv2d_fwd`, and check it against `ref_conv2d_fwd` in `tests/reference.cyr`.
-Then do `conv2d_bwd`.
-
-**Done when.**
-
-- The golden dump and the oracles are byte-identical on x86_64 and aarch64.
-- `fz_conv` in `tests/rosnet.fcyr` draws more than today's 1 to 3 channels: odd
-  counts, and counts past any chunk size, for Cin and Cout. Mind CI's time
-  limits: at up to 9 × 19 channels the harness took 17 s on x86_64 (limit 60) and
-  105 s under qemu (limit 300).
-- The `conv2d_fwd stride 2` row is at least 3 times faster than the old code in
-  the same session. No stride-1 row and no Cout = 1 shape is slower.
-- attn11's `--hearing` prints the same results, and is timed before and after.
-  That run (59.0 s on 2026-12-22) is the shared benchmark for this kernel,
-  hisab's Fourier transform and tyche's logarithm.
-
-**Sources** (both read as abstracts only).
-[1809.10170](https://arxiv.org/abs/1809.10170): direct convolution, written well,
-needs no im2col-style packing memory and beats the usual code by 10 to 400 %.
-[1808.05567](https://arxiv.org/abs/1808.05567): such kernels come close to peak on
-x86.
-
-### 2. `linear_bwd`: compute dx through a transposed tile of W, same bits
+### 1. `linear_bwd`: compute dx through a transposed tile of W, same bits
 
 **Today.** `linear_bwd` takes 41.94 ms at 64×768×768 against 11.40 ms for
 `linear_fwd` (1.4.1). Most of it is dx: four running sums through one memory
@@ -178,7 +95,7 @@ checkpoint.
 **Tried.** Interleaving eight rows of W without the copy: 34 ms for dx, slower than
 today's 30.6. Not worth its code.
 
-### 3. Stop defining `f64_is_finite` twice
+### 2. Stop defining `f64_is_finite` twice
 
 **Today.** The stdlib's `math` has defined the same name since cyrius 6.7.21.
 Every build with both in scope warns, and `--strict` refuses the pair (CHANGELOG
@@ -206,7 +123,7 @@ of `src/tensor.cyr`. The include is needed: nothing in the bundle calls
 `f64_is_finite`, so without it `cyrius distlib` leaves `math` out of
 `dist/rosnet.deps`, and the name is gone for a consumer that does not list `math`.
 Tried in a scratch copy on 2026-12-22: `math` appears in the sidecar, and a small
-consumer builds with `--strict`, which refuses the shipped 1.4.2 bundle.
+consumer builds with `--strict`, which refuses the shipped bundle.
 
 **Done when.** A consumer builds with `--strict` and no duplicate warning, and
 all eight consumer suites pass unchanged.

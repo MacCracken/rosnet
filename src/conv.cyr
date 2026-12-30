@@ -25,10 +25,13 @@
 # gate linear_bwd carries), incl. stride > 1, padding > 0, non-square kernels.
 #
 # Implementation: DIRECT convolution loops — correctness-first, deterministic
-# accumulation order, no scratch (im2col+matmul / SIMD lanes are the later
-# optimization; see docs/benchmarks.md's honest framing). Each output sums its
-# in-bounds taps in (ci, kh, kw) order; the loops visit exactly those taps in
-# exactly that order, so the result is the plain nested-loop sum bit for bit.
+# accumulation order, no heap and no shared state: what scratch there is lives in
+# fn-local arrays, at most 66 KB of stack (see docs/benchmarks.md's honest framing).
+# Each output sums its in-bounds taps in (ci, kh, kw) order; every path visits
+# exactly those taps in exactly that order, so the result is the plain nested-loop
+# sum bit for bit. Three sets of loops: along the row (SW == 1 only), across the
+# channels, and the plain ones. conv2d_fwd and conv2d_bwd choose by shape; the choice
+# is a matter of speed alone, fitted on 6,453 timings (docs/benchmarks.md).
 # The in-bounds tap window is computed once per output position — kh in
 # [kh_lo, kh_hi) keeps 0 <= oh·SH − PH + kh < H, kw in [kw_lo, kw_hi) keeps
 # 0 <= ow·SW − PW + kw < W — instead of bounds-testing every multiply-add, and
@@ -132,11 +135,213 @@ fn _conv2d_fwd_s1(x, Wf, b, y, N, Cin, H, W, Cout, KH, KW, SH, PH, PW, OH, OW): 
     return 0;
 }
 
+# ---- vectorized ACROSS channels ------------------------------------------------
+# A strided window leaves no contiguous run along the row, and dW's sums run along it at
+# any stride. So these three passes put the channel innermost: a tap becomes one row step
+# dst[0..n) += a·src[0..n) over the output channels (forward, dW) or the input channels
+# (dx). For that the filters are copied to a channels-last order, a block at a time: every
+# buffer is a fixed fn-local array, so there is no heap and no shared state, and a filter
+# of any size works. What a block leaves unfinished waits in the caller's own y, dW or dx,
+# as the plain sum so far, and the next block goes on from it. Every output still adds its
+# terms one by one in the scalar loops' order, so the bits are the same.
+
+# Channels in one block (acc, tmp and g rows hold 32 f64), and f64s in one filter
+# block or input tile (32,768 bytes).
+var _conv_lanes = 32;
+var _conv_block = 4096;
+
+# 1 where the passes below can run: at least one tap, and a kernel of which two
+# channels fit one block. The scalar loops take the rest.
+fn _conv_ch_fits(Cin, Cout, taps): i64 {
+    if (Cin < 1) { return 0; }
+    if (Cout < 1) { return 0; }
+    if (taps < 1) { return 0; }
+    if (taps * 2 > _conv_block) { return 0; }
+    return 1;
+}
+
+# Channels to take at once: up to _conv_lanes of those left, fewer for a large kernel.
+fn _conv_ch_lanes(left, taps): i64 {
+    var c = left;
+    if (c > _conv_lanes) { c = _conv_lanes; }
+    if (c * taps > _conv_block) { c = _conv_block / taps; }
+    return c;
+}
+
+# Copy n f64s, one every `ds` bytes at dst from one every `ss` bytes at src.
+fn _conv_turn(dst, ds, src, ss, n): i64 {
+    while (n > 0) {
+        store64(dst, load64(src));
+        dst = dst + ds;
+        src = src + ss;
+        n = n - 1;
+    }
+    return 0;
+}
+
+# One tap run: dst[0..n) += x[k]·w[k][0..n) for k = 0..len-1 in order, x a contiguous
+# run and w rows of n f64s, both ascending. One rounding for each product and one for
+# each sum, on every target. x86_64's packed multiply-add is that; aarch64's is fused,
+# so there it is a scale and an add. tmp holds n f64s.
+fn _conv_gather(dst, x, w, len, n, tmp): i64 {
+    var n2 = n - (n % 2);
+    var row = n * 8;
+    var last = n2 * 8;
+    var end = x + len * 8;
+    if (n2 == n) {
+        while (x < end) {
+            #ifdef CYRIUS_ARCH_X86
+            f64v_axpy(dst, w, load64(x), n2);
+            #endif
+            #ifndef CYRIUS_ARCH_X86
+            f64v_scale(tmp, w, load64(x), n2);
+            f64v_add(dst, dst, tmp, n2);
+            #endif
+            x = x + 8;
+            w = w + row;
+        }
+        return 0;
+    }
+    while (x < end) {
+        var a = load64(x);
+        #ifdef CYRIUS_ARCH_X86
+        f64v_axpy(dst, w, a, n2);
+        #endif
+        #ifndef CYRIUS_ARCH_X86
+        f64v_scale(tmp, w, a, n2);
+        f64v_add(dst, dst, tmp, n2);
+        #endif
+        store64(dst + last, f64_add(load64(dst + last), f64_mul(a, load64(w + last))));
+        x = x + 8;
+        w = w + row;
+    }
+    return 0;
+}
+
+# The other way round, for dW: w[k][0..n) += x[k]·g[0..n) for k = 0..len-1.
+fn _conv_spread(w, x, g, len, n, tmp): i64 {
+    var n2 = n - (n % 2);
+    var row = n * 8;
+    var last = n2 * 8;
+    var end = x + len * 8;
+    while (x < end) {
+        var a = load64(x);
+        #ifdef CYRIUS_ARCH_X86
+        f64v_axpy(w, g, a, n2);
+        #endif
+        #ifndef CYRIUS_ARCH_X86
+        f64v_scale(tmp, g, a, n2);
+        f64v_add(w, w, tmp, n2);
+        #endif
+        if (n2 < n) { store64(w + last, f64_add(load64(w + last), f64_mul(a, load64(g + last)))); }
+        x = x + 8;
+        w = w + row;
+    }
+    return 0;
+}
+
+# dst[0..n) += a·src[0..n), rounded as _conv_gather. tmp holds 32 f64s.
+fn _conv_axpy(dst, src, a, n, tmp): i64 {
+    var n2 = n - (n % 2);
+    #ifdef CYRIUS_ARCH_X86
+    f64v_axpy(dst, src, a, n2);
+    #endif
+    #ifndef CYRIUS_ARCH_X86
+    var k = 0;
+    while (k < n2) {
+        var c = n2 - k;
+        if (c > 32) { c = 32; }
+        f64v_scale(tmp, src + k * 8, a, c);
+        f64v_add(dst + k * 8, dst + k * 8, tmp, c);
+        k = k + c;
+    }
+    #endif
+    if (n2 < n) { store64(dst + n2 * 8, f64_add(load64(dst + n2 * 8), f64_mul(a, load64(src + n2 * 8)))); }
+    return 0;
+}
+
+# conv2d_fwd across output channels.
+fn _conv2d_fwd_ch(x, Wf, b, y, N, Cin, H, W, Cout, KH, KW, SH, SW, PH, PW, OH, OW): i64 {
+    var wt[32768];                    # a filter block, (ci, kh, kw, co)
+    var acc[256];                     # one output position, all channels of the block
+    var tmp[256];
+    var taps = KH * KW;
+    var plane = OH * OW * 8;          # bytes from an output channel to the next
+    var c0 = 0;
+    while (c0 < Cout) {
+        var cb = _conv_ch_lanes(Cout - c0, taps);
+        var ib = _conv_block / (cb * taps);
+        var row = cb * 8;
+        var i0 = 0;
+        while (i0 < Cin) {
+            var i1 = i0 + ib;
+            if (i1 > Cin) { i1 = Cin; }
+            var co = 0;
+            while (co < cb) {
+                _conv_turn(&wt + co * 8, row, Wf + ((c0 + co) * Cin + i0) * taps * 8, 8, (i1 - i0) * taps);
+                co = co + 1;
+            }
+            var n = 0;
+            while (n < N) {
+                var yn = y + (n * Cout + c0) * plane;
+                var oh = 0;
+                while (oh < OH) {
+                    var ih0 = oh * SH - PH;
+                    var kh_lo = _conv_lo(ih0);
+                    var kh_hi = _conv_hi(ih0, KH, H);
+                    var ow = 0;
+                    while (ow < OW) {
+                        var iw0 = ow * SW - PW;
+                        var kw_lo = _conv_lo(iw0);
+                        var kw_hi = _conv_hi(iw0, KW, W);
+                        var yp = yn + (oh * OW + ow) * 8;
+                        co = 0;
+                        while (co < cb) {
+                            var v = 0;
+                            if (i0 > 0) { v = load64(yp + co * plane); }
+                            elif (b != 0) { v = load64(b + (c0 + co) * 8); }
+                            store64(&acc + co * 8, v);
+                            co = co + 1;
+                        }
+                        var ci = i0;
+                        while (ci < i1) {
+                            var kh = kh_lo;
+                            while (kh < kh_hi) {
+                                var xp = x + (((n * Cin + ci) * H + ih0 + kh) * W + iw0 + kw_lo) * 8;
+                                var wp = &wt + (((ci - i0) * KH + kh) * KW + kw_lo) * row;
+                                _conv_gather(&acc, xp, wp, kw_hi - kw_lo, cb, &tmp);
+                                kh = kh + 1;
+                            }
+                            ci = ci + 1;
+                        }
+                        co = 0;
+                        while (co < cb) { store64(yp + co * plane, load64(&acc + co * 8)); co = co + 1; }
+                        ow = ow + 1;
+                    }
+                    oh = oh + 1;
+                }
+                n = n + 1;
+            }
+            i0 = i1;
+        }
+        c0 = c0 + cb;
+    }
+    return 0;
+}
+
 # y(N,Cout,OH,OW) = x ⊛ Wf [+ b]; b == 0 means no bias.
 fn conv2d_fwd(x, Wf, b, y, N, Cin, H, W, Cout, KH, KW, SH, SW, PH, PW): i64 {
     var OH = conv2d_out_dim(H, KH, SH, PH);
     var OW = conv2d_out_dim(W, KW, SW, PW);
-    if (SW == 1) { return _conv2d_fwd_s1(x, Wf, b, y, N, Cin, H, W, Cout, KH, KW, SH, PH, PW, OH, OW); }
+    # Along the row a step is OW long, across channels Cout: at SW == 1 the row wins unless
+    # it is short. A kernel under 3 wide has no tap run to speak of.
+    var fits = _conv_ch_fits(Cin, Cout, KH * KW);
+    if (SW == 1 && (fits == 0 || KW < 3 || Cout < 8 || OW >= 2 * Cout)) {
+        return _conv2d_fwd_s1(x, Wf, b, y, N, Cin, H, W, Cout, KH, KW, SH, PH, PW, OH, OW);
+    }
+    if (Cout > 1 && Cout * KH * KW > 2 && fits == 1) {
+        return _conv2d_fwd_ch(x, Wf, b, y, N, Cin, H, W, Cout, KH, KW, SH, SW, PH, PW, OH, OW);
+    }
     var xstride = H * W * 8;          # bytes per input channel plane
     var wstride = KH * KW * 8;        # bytes per filter channel plane
     var yp = y;                       # y is written in (n, co, oh, ow) order
@@ -203,6 +408,7 @@ fn conv2d_fwd(x, Wf, b, y, N, Cin, H, W, Cout, KH, KW, SH, SW, PH, PW): i64 {
 #                      and dx += tmp (f64v_add), a single rounding each.
 # So every value is bit-identical to the scalar loops, except that a NaN made
 # from two NaN operands may carry the other operand's payload (dy·w for w·dy).
+# dW == 0 leaves the dW part out, for the caller that has done it across channels.
 fn _conv2d_bwd_s1(x, Wf, dy, dx, dW, db, N, Cin, H, W, Cout, KH, KW, SH, PH, PW, OH, OW): i64 {
     var tmp[1024];                    # 128 f64 products (bytes, fn-local)
     var xstride = H * W * 8;
@@ -248,14 +454,17 @@ fn _conv2d_bwd_s1(x, Wf, dy, dx, dW, db, N, Cin, H, W, Cout, KH, KW, SH, PH, PW,
                                     var c2 = cnt - (cnt % 2);
                                     var col = roff + (lo - PW + kw) * 8;
                                     var gs = dyrow + lo * 8;
-                                    f64v_mul(&tmp, x + col, gs, c2);
-                                    if (c2 < cnt) {
-                                        store64(&tmp + c2 * 8, f64_mul(load64(x + col + c2 * 8), load64(gs + c2 * 8)));
+                                    if (dW != 0) {
+                                        f64v_mul(&tmp, x + col, gs, c2);
+                                        if (c2 < cnt) {
+                                            store64(&tmp + c2 * 8,
+                                              f64_mul(load64(x + col + c2 * 8), load64(gs + c2 * 8)));
+                                        }
+                                        var wacc = load64(dW + toff + kw * 8);
+                                        var t = 0;
+                                        while (t < cnt) { wacc = f64_add(wacc, load64(&tmp + t * 8)); t = t + 1; }
+                                        store64(dW + toff + kw * 8, wacc);
                                     }
-                                    var wacc = load64(dW + toff + kw * 8);
-                                    var t = 0;
-                                    while (t < cnt) { wacc = f64_add(wacc, load64(&tmp + t * 8)); t = t + 1; }
-                                    store64(dW + toff + kw * 8, wacc);
                                     if (dx != 0) {
                                         var wv = load64(Wf + toff + kw * 8);
                                         var ds = dx + col;
@@ -286,13 +495,240 @@ fn _conv2d_bwd_s1(x, Wf, dy, dx, dW, db, N, Cin, H, W, Cout, KH, KW, SH, PH, PW,
     return 0;
 }
 
+# conv2d_bwd's dW and db across output channels: the forward pass's blocks, each a
+# channels-last copy that starts from the caller's dW and is written back at the end.
+# dW[co,ci,kh,kw] and db[co] add over (n, oh, ow) ascending, as in the scalar loops.
+fn _conv2d_dw_ch(x, dy, dW, db, N, Cin, H, W, Cout, KH, KW, SH, SW, PH, PW, OH, OW): i64 {
+    var wt[32768];                    # a dW block, (ci, kh, kw, co)
+    var g[256];                       # dy at one output position, all channels of the block
+    var tmp[256];
+    var taps = KH * KW;
+    var plane = OH * OW * 8;
+    var c0 = 0;
+    while (c0 < Cout) {
+        var cb = _conv_ch_lanes(Cout - c0, taps);
+        var ib = _conv_block / (cb * taps);
+        var row = cb * 8;
+        var i0 = 0;
+        while (i0 < Cin) {
+            var i1 = i0 + ib;
+            if (i1 > Cin) { i1 = Cin; }
+            var co = 0;
+            while (co < cb) {
+                _conv_turn(&wt + co * 8, row, dW + ((c0 + co) * Cin + i0) * taps * 8, 8, (i1 - i0) * taps);
+                co = co + 1;
+            }
+            var n = 0;
+            while (n < N) {
+                var dyb = dy + (n * Cout + c0) * plane;
+                var oh = 0;
+                while (oh < OH) {
+                    var ih0 = oh * SH - PH;
+                    var kh_lo = _conv_lo(ih0);
+                    var kh_hi = _conv_hi(ih0, KH, H);
+                    var ow = 0;
+                    while (ow < OW) {
+                        var iw0 = ow * SW - PW;
+                        var kw_lo = _conv_lo(iw0);
+                        var kw_hi = _conv_hi(iw0, KW, W);
+                        var dyp = dyb + (oh * OW + ow) * 8;
+                        co = 0;
+                        while (co < cb) { store64(&g + co * 8, load64(dyp + co * plane)); co = co + 1; }
+                        if (db != 0 && i0 == 0) { t_add_into(db + c0 * 8, &g, cb); }
+                        var ci = i0;
+                        while (ci < i1) {
+                            var kh = kh_lo;
+                            while (kh < kh_hi) {
+                                _conv_spread(&wt + (((ci - i0) * KH + kh) * KW + kw_lo) * row,
+                                  x + (((n * Cin + ci) * H + ih0 + kh) * W + iw0 + kw_lo) * 8,
+                                  &g, kw_hi - kw_lo, cb, &tmp);
+                                kh = kh + 1;
+                            }
+                            ci = ci + 1;
+                        }
+                        ow = ow + 1;
+                    }
+                    oh = oh + 1;
+                }
+                n = n + 1;
+            }
+            co = 0;
+            while (co < cb) {
+                _conv_turn(dW + ((c0 + co) * Cin + i0) * taps * 8, 8, &wt + co * 8, row, (i1 - i0) * taps);
+                co = co + 1;
+            }
+            i0 = i1;
+        }
+        c0 = c0 + cb;
+    }
+    return 0;
+}
+
+# The first window (stride S, padding P, K taps) that reaches input index lo or beyond.
+fn _conv_first(lo, K, S, P): i64 {
+    var i = lo + P - K + 1;
+    if (i <= 0) { return 0; }
+    return (i + S - 1) / S;
+}
+
+# One past the last of `out` windows that starts before input index hi.
+fn _conv_last(hi, S, P, out): i64 {
+    var i = (hi + P + S - 1) / S;
+    if (i > out) { return out; }
+    return i;
+}
+
+# conv2d_bwd's dx across input channels (dx already zeroed by the caller). A tile of dx,
+# rows r0..r1 by columns w0..w1, is held channels-last, so one filter row is one run of
+# taps × channels. dx[n,ci,ih,iw] adds over (co, oh, ow) ascending: the filter blocks go
+# up in co, and a tile is taken from dx and put back for each.
+fn _conv2d_dx_ch(Wf, dy, dx, N, Cin, H, W, Cout, KH, KW, SH, SW, PH, PW, OH, OW): i64 {
+    var wt[32768];                    # a filter block, (co, kh, kw, ci)
+    var tile[32768];                  # (ih, iw, ci)
+    var tmp[256];
+    var taps = KH * KW;
+    var i0 = 0;
+    while (i0 < Cin) {
+        var cb = _conv_ch_lanes(Cin - i0, taps);
+        var ob = _conv_block / (cb * taps);
+        var row = cb * 8;
+        var tw = W;
+        if (tw * cb > _conv_block) { tw = _conv_block / cb; }
+        var th = _conv_block / (tw * cb);
+        var o0 = 0;
+        while (o0 < Cout) {
+            var o1 = o0 + ob;
+            if (o1 > Cout) { o1 = Cout; }
+            var co = o0;
+            var ci = 0;
+            while (co < o1) {
+                ci = 0;
+                while (ci < cb) {
+                    _conv_turn(&wt + ((co - o0) * taps * cb + ci) * 8, row,
+                      Wf + (co * Cin + i0 + ci) * taps * 8, 8, taps);
+                    ci = ci + 1;
+                }
+                co = co + 1;
+            }
+            var n = 0;
+            while (n < N) {
+                var r0 = 0;
+                while (r0 < H) {
+                    var r1 = r0 + th;
+                    if (r1 > H) { r1 = H; }
+                    var w0 = 0;
+                    while (w0 < W) {
+                        var w1 = w0 + tw;
+                        if (w1 > W) { w1 = W; }
+                        _conv_dx_tile(&wt, &tile, &tmp,
+                          dy + (n * Cout + o0) * OH * OW * 8, dx + (n * Cin + i0) * H * W * 8,
+                          cb, o1 - o0, H, W, KH, KW, SH, SW, PH, PW, OH, OW, r0, r1, w0, w1);
+                        w0 = w1;
+                    }
+                    r0 = r1;
+                }
+                n = n + 1;
+            }
+            o0 = o1;
+        }
+        i0 = i0 + cb;
+    }
+    return 0;
+}
+
+# One tile of _conv2d_dx_ch: dy from the block's first output channel, dx from its first
+# input channel, both of one picture; cb input and cn output channels.
+fn _conv_dx_tile(wt, tile, tmp, dy, dx, cb, cn, H, W, KH, KW, SH, SW, PH, PW,
+  OH, OW, r0, r1, w0, w1): i64 {
+    var tw = w1 - w0;
+    var row = cb * 8;
+    var ci = 0;
+    var r = 0;
+    while (ci < cb) {
+        r = r0;
+        while (r < r1) {
+            _conv_turn(tile + ((r - r0) * tw * cb + ci) * 8, row, dx + ((ci * H + r) * W + w0) * 8, 8, tw);
+            r = r + 1;
+        }
+        ci = ci + 1;
+    }
+    var oh_lo = _conv_first(r0, KH, SH, PH);
+    var oh_hi = _conv_last(r1, SH, PH, OH);
+    var ow_lo = _conv_first(w0, KW, SW, PW);
+    var ow_hi = _conv_last(w1, SW, PW, OW);
+    var co = 0;
+    while (co < cn) {
+        var oh = oh_lo;
+        while (oh < oh_hi) {
+            var ih0 = oh * SH - PH - r0;          # the window's first row, from the tile's
+            var kh_lo = _conv_lo(ih0);
+            var kh_hi = _conv_hi(ih0, KH, r1 - r0);
+            var dyp = dy + ((co * OH + oh) * OW + ow_lo) * 8;
+            var ow = ow_lo;
+            while (ow < ow_hi) {
+                var iw0 = ow * SW - PW - w0;
+                var kw_lo = _conv_lo(iw0);
+                var run = (_conv_hi(iw0, KW, tw) - kw_lo) * cb;
+                var a = load64(dyp);
+                var kh = kh_lo;
+                while (kh < kh_hi) {
+                    _conv_axpy(tile + ((ih0 + kh) * tw + iw0 + kw_lo) * row,
+                      wt + ((co * KH + kh) * KW + kw_lo) * row, a, run, tmp);
+                    kh = kh + 1;
+                }
+                dyp = dyp + 8;
+                ow = ow + 1;
+            }
+            oh = oh + 1;
+        }
+        co = co + 1;
+    }
+    ci = 0;
+    while (ci < cb) {
+        r = r0;
+        while (r < r1) {
+            _conv_turn(dx + ((ci * H + r) * W + w0) * 8, 8, tile + ((r - r0) * tw * cb + ci) * 8, row, tw);
+            r = r + 1;
+        }
+        ci = ci + 1;
+    }
+    return 0;
+}
+
 # Given dy(N,Cout,OH,OW): write dx(N,Cin,H,W); accumulate dW(Cout,Cin,KH,KW),
 # db(Cout). db may be 0 (no bias grad); dx may be 0 (skip the input gradient).
 fn conv2d_bwd(x, Wf, dy, dx, dW, db, N, Cin, H, W, Cout, KH, KW, SH, SW, PH, PW): i64 {
     var OH = conv2d_out_dim(H, KH, SH, PH);
     var OW = conv2d_out_dim(W, KW, SW, PW);
     if (dx != 0) { t_zero(dx, N * Cin * H * W); }
-    if (SW == 1) { return _conv2d_bwd_s1(x, Wf, dy, dx, dW, db, N, Cin, H, W, Cout, KH, KW, SH, PH, PW, OH, OW); }
+    var fits = _conv_ch_fits(Cin, Cout, KH * KW);
+    if (SW == 1) {
+        # dW's chain runs along the row, so there only the products are packed; across
+        # channels the sums are too, which wins from 4 channels and a few taps on. dx is
+        # packed either way: along the row, or in runs of KW × Cin, which win when long.
+        var step = Cout * KH * KW;
+        if (fits == 0 || KW < 3 || Cout < 4 || step < 20 || step * Cin < 48) {
+            return _conv2d_bwd_s1(x, Wf, dy, dx, dW, db, N, Cin, H, W, Cout, KH, KW, SH, PH, PW, OH, OW);
+        }
+        _conv2d_dw_ch(x, dy, dW, db, N, Cin, H, W, Cout, KH, KW, SH, SW, PH, PW, OH, OW);
+        if (dx == 0) { return 0; }
+        if (Cin * KW < 24) {
+            return _conv2d_bwd_s1(x, Wf, dy, dx, 0, 0, N, Cin, H, W, Cout, KH, KW, SH, PH, PW, OH, OW);
+        }
+        return _conv2d_dx_ch(Wf, dy, dx, N, Cin, H, W, Cout, KH, KW, SH, SW, PH, PW, OH, OW);
+    }
+    if (Cout > 1 && Cout * KH * KW > 2 && fits == 1) {
+        # dx costs these passes a second walk, in runs of KW × Cin: with few channels, and
+        # with a kernel too narrow to make a run, the loops below take both at once quicker.
+        var both = 1;
+        if (Cout * Cin * KW < 18) { both = 0; }
+        if (KW < 3 && (Cin < 4 || Cout < 8)) { both = 0; }
+        if (dx == 0 || both == 1) {
+            _conv2d_dw_ch(x, dy, dW, db, N, Cin, H, W, Cout, KH, KW, SH, SW, PH, PW, OH, OW);
+            if (dx != 0) { _conv2d_dx_ch(Wf, dy, dx, N, Cin, H, W, Cout, KH, KW, SH, SW, PH, PW, OH, OW); }
+            return 0;
+        }
+    }
     var xstride = H * W * 8;
     var wstride = KH * KW * 8;
     var dyp = dy;                     # dy is read in (n, co, oh, ow) order

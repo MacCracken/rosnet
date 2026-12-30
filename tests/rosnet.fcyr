@@ -63,6 +63,10 @@ fn fz_conv(round): i64 {
     var H = 1 + rnd_below(7); var W = 1 + rnd_below(12);
     if (rnd_below(8) == 0) { H = 1 + rnd_below(2); W = 120 + rnd_below(200); SW = 1; }   # chunked rows
     if (rnd_below(3) == 0) { SW = 1; }
+    var wide = rnd_below(192);
+    if (wide < 8) { Cin = 1 + rnd_below(40); Cout = 1 + rnd_below(40); H = 1 + rnd_below(5); W = 1 + rnd_below(6); }
+    if (wide == 8) { Cin = 1 + rnd_below(12); H = 20 + rnd_below(40); W = 20 + rnd_below(40); }   # dx in tiles
+    if (wide < 9) { SW = 1 + rnd_below(3); }
     var OH = conv2d_out_dim(H, KH, SH, PH); var OW = conv2d_out_dim(W, KW, SW, PW);
     if (OH <= 0) { return 0; }
     if (OW <= 0) { return 0; }

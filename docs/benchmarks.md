@@ -121,3 +121,31 @@ table above, not across captures.
   `conv2d_fwd`, which runs right after the AVX2 rows, reads ~20% slower in 1.4.1
   with unchanged code, against 3% run alone. The training-step row measures a
   real mix and is the one to trust for "did this make a workload faster".
+
+## 1.4.3 — convolutions across channels (2026-12-30)
+
+`conv2d_fwd` and `conv2d_bwd` gained three passes that put the channel innermost, with the same bits (CHANGELOG). cyrius
+6.7.24, the same box, both versions in one program, the best of alternating rounds, 3×3 filters, pad 1:
+
+| Pictures, channels, stride 2 | forward | backward | backward without dx |
+|---|---:|---:|---:|
+| 32 of 12×24, 8 → 16 | 18.0 → 4.07 ms | 33.9 → 8.80 ms | 25.7 → 3.97 ms |
+| 8 of 28×28, 8 → 8 | 3.61 → 1.12 ms | 7.08 → 2.23 ms | 5.08 → 1.13 ms |
+| 8 of 28×28, 1 → 8 | 608 → 214 µs | 1,000 → 800 µs | 763 → 208 µs |
+| 8 of 28×28, 8 → 4 | 1.83 → 0.96 ms | 3.57 → 1.69 ms | 2.54 → 0.98 ms |
+| 8 of 28×28, 8 → 2 | 914 → 843 µs | 1.80 → 1.40 ms | 1.27 → 0.88 ms |
+| 4 of 14×14, 64 → 64 | 26.5 → 4.19 ms | 51.9 → 9.47 ms | 38.0 → 4.14 ms |
+| 4 rows of 1,024, 16 → 16, K = 5 | 9.79 → 2.01 ms | 20.4 → 4.16 ms | 14.6 → 2.07 ms |
+
+At stride 1 the backward pass gains 1.4 to 5 times from 4 output channels on (4 of 28×28: 8 → 8 is 2.2×, 32 → 32 4.2×). The forward pass
+gains 1.2 to 2.9 times where the row is shorter than twice the output channels; elsewhere the row kernel is the
+quicker one and stays.
+
+**How the choice was fitted.** Old against new on 6,453 pairs: strides 1 to 3; kernels of 1, 3 and 5; 1, 2, 4, 5, 8, 16 and 32
+channels each way; pictures of 7×7, 14×14, 28×28 and 48×64 and rows of 512; forward, backward, and backward without
+dx. A pair that looked more than 6 % slower was timed again, up to four times. What is left above that is host noise
+on loops that did not change, and three shapes of 3 to 5 µs (7×7, stride 3, two output channels, with dx). Fit it
+again on a CPU with wider vectors.
+
+1×1 kernels have no run of taps, so at stride 1 they stay with the row kernel. They are a matrix product per position;
+nobody has asked for that yet.

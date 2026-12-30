@@ -265,8 +265,29 @@ fn main() {
     conv_ref_case("row of 257, kernel 5", 1, 1, 3, 257, 2, 3, 5, 2, 1, 1, 2, 1);
     conv_ref_case("pad > kernel", 1, 2, 3, 3, 2, 2, 2, 1, 1, 3, 3, 1);
     conv_ref_case("input smaller than kernel", 2, 2, 2, 3, 2, 3, 3, 1, 1, 1, 1, 1);
-    conv_ref_case("strided SW = 2 (general path)", 1, 2, 7, 9, 3, 3, 2, 2, 2, 1, 0, 1);
+    conv_ref_case("strided SW = 2", 1, 2, 7, 9, 3, 3, 2, 2, 2, 1, 0, 1);
     conv_ref_case("no bias, no dx, no db", 1, 3, 5, 6, 2, 2, 3, 1, 1, 0, 1, 0);
+
+    # SW == 1: which pass runs depends on the shape
+    conv_ref_case("8 -> 16 on short rows (all across channels)", 2, 8, 7, 9, 16, 3, 3, 1, 1, 1, 1, 1);
+    conv_ref_case("2 -> 9 (dW across channels, dx along the row)", 2, 2, 7, 30, 9, 3, 3, 1, 1, 1, 1, 1);
+    conv_ref_case("9 -> 6 on a row of 300 (forward along the row)", 1, 9, 2, 300, 6, 1, 5, 1, 1, 0, 2, 1);
+    conv_ref_case("8 -> 8, no bias, no dx, no db", 1, 8, 6, 20, 8, 3, 3, 2, 1, 1, 1, 0);
+
+    # SW > 1 across channels: 32 to a block, 4096 f64s to a filter block and a dx tile
+    test_group("strided conv across channels vs 1.2.1 loops");
+    conv_ref_case("strided 8 -> 16 (one block)", 3, 8, 6, 12, 16, 3, 3, 2, 2, 1, 1, 1);
+    conv_ref_case("strided 9 -> 19 (odd channels)", 2, 9, 7, 9, 19, 3, 2, 2, 3, 1, 0, 1);
+    conv_ref_case("strided 5 -> 33 (a block and one channel)", 2, 5, 5, 6, 33, 3, 3, 1, 2, 1, 1, 1);
+    conv_ref_case("strided 70 -> 35 (filters and dx in several blocks)", 1, 70, 5, 6, 35, 3, 3, 2, 2, 1, 1, 1);
+    conv_ref_case("strided 8 -> 3 on 41 rows (dx in tiles of rows)", 1, 8, 41, 40, 3, 3, 3, 2, 2, 1, 1, 1);
+    conv_ref_case("strided row of 700 (dx in tiles of columns)", 1, 17, 1, 700, 6, 1, 5, 1, 2, 0, 2, 1);
+    conv_ref_case("strided kernel of 2000 taps (two channels a block)", 1, 3, 30, 32, 5, 40, 50, 3, 2, 15, 20, 1);
+    conv_ref_case("strided kernel of 4160 taps (past a block: plain loops)", 1, 2, 30, 32, 2, 64, 65, 3, 2, 30, 30, 1);
+    conv_ref_case("strided 1 -> 2 (dx by the plain loops)", 2, 1, 6, 8, 2, 3, 3, 2, 2, 1, 1, 1);
+    conv_ref_case("strided 6 -> 1 (one output channel)", 2, 6, 6, 8, 1, 3, 3, 2, 2, 1, 1, 1);
+    conv_ref_case("strided, padding past the kernel", 1, 4, 3, 3, 6, 2, 2, 2, 2, 5, 5, 1);
+    conv_ref_case("strided, no bias, no dx, no db", 2, 6, 6, 8, 7, 3, 3, 2, 2, 1, 1, 0);
 
     return assert_summary();
 }

@@ -5,6 +5,11 @@
 
 ## Version
 
+**1.4.3 — 2026-12-30 (convolutions across channels).** `conv2d_fwd` at stride 2 and up, and
+`conv2d_bwd` at any stride, put the channel innermost where that is quicker: 3.1× on the
+strided bench rows, 2.1× to 2.9× on the stride-1 backward rows, the same bits. attn11's
+`--vision` takes 16.4 s for 30.5. No API change.
+
 **1.4.2 — 2026-12-21 (cyrius 6.7.24).** No source change: both bundles give the
 same bits on x86_64 and aarch64. A build with `lib/math.cyr` in scope warns that
 `f64_is_finite` is defined twice; the two answer alike.
@@ -87,7 +92,8 @@ the CPU oracle in attn11's 12-test GPU suite. **0.1.1** — scaffolded
 - `src/linear.cyr` — dense matmul + gradient (`linear_fwd`/`linear_bwd`);
   `linear_fwd` and dW one `f64v_axpy` per row step; dx a 4-lane `f64v_fmadd` chain.
 - `src/conv.cyr` — conv2d/conv1d fwd+bwd (1.1 additive; per-axis stride/pad);
-  stride-1 (along W) fwd / bwd run along the output row with packed ops.
+  packed along the output row (SW = 1) or across the channels, chosen by shape;
+  plain loops for the rest. Scratch is fn-local, at most 66 KB of stack.
 - `src/gpu.cyr` — GPU backend (`[lib.gpu]` profile, ADR 0001; mabda-gated,
   Linux-only), extracted whole from attn11 (M18/M19). Shader cache 1024
   entries, a soft limit (kernels past it are compiled, dispatched once and
@@ -95,9 +101,9 @@ the CPU oracle in attn11's 12-test GPU suite. **0.1.1** — scaffolded
   `_gpu_dispatch` (sticky on failure); outputs read back after the last dispatch.
 - `src/main.cyr` — smoke demo (`main()` + `SYS_EXIT`; excluded from the bundle).
 
-CPU `[lib]` bundle → `dist/rosnet.cyr` (726 lines, v1.4.2; sidecar
+CPU `[lib]` bundle → `dist/rosnet.cyr` (1183 lines, v1.4.3; sidecar
 `dist/rosnet.deps` = syscalls, string, fmt, alloc, simd); GPU profile →
-`dist/rosnet-gpu.cyr` (2551 lines, v1.4.2; sidecar = mabda, math, result,
+`dist/rosnet-gpu.cyr` (2551 lines, v1.4.3; sidecar = mabda, math, result,
 ganita, syscalls, string). Regenerate with `cyrius distlib --all`; verify with
 `cyrius distlib --all --check`. Since 1.2.2 the GPU bundle needs no symbol from
 its consumer beyond mabda.
@@ -109,7 +115,7 @@ its consumer beyond mabda.
   known-answer, conv1d parity (fwd + bwd), storage, and every optimized kernel
   against the plain-loop oracles in `tests/reference.cyr`, on both the AVX2 and
   the SSE2 path (`_rosnet_force_sse2`, test-only), plus the two paths compared
-  bit for bit. **70/70** on x86_64, **79/79** on aarch64 (qemu; the linear cases
+  bit for bit. **86/86** on x86_64, **95/95** on aarch64 (qemu; the linear cases
   take the tolerance branch).
 - `tests/gpu_host.tcyr` — the GPU profile's host side, no device: cache
   capacity / full-cache behaviour, key fields, every SPIR-V builder within
@@ -121,7 +127,8 @@ its consumer beyond mabda.
   late-stage fallback, the soft cache cap, forward / backward attention at hd
   12–64 and GPT-2 small. **60/60** on a Radeon Vega (GFX9).
 - `tests/rosnet.fcyr` — seeded property fuzzer: 15,000 random shapes per run
-  (±0 / subnormal / huge / ±Inf inputs) against the oracles; ~4 s.
+  (±0 / subnormal / huge / ±Inf inputs; up to 40 channels each way) against the
+  oracles; ~8 s.
 - `tests/rosnet.bcyr` — benchmarks (every BLAS-1 op, linear, conv2d, conv1d);
   `scripts/bench-history.sh` appends medians to `bench-history.csv`; numbers in
   [`docs/benchmarks.md`](../benchmarks.md).
@@ -145,7 +152,7 @@ Direct (declared in `cyrius.cyml`):
 
 ## Next
 
-Nothing is scheduled past 1.4.2. Next come the demand-gated 1.x minors
+Nothing is scheduled past 1.4.3. Next come the demand-gated 1.x minors
 (wideners, quantized dtypes, numerical releases, strided conv via a different
 layout) and a 2.0.0 backlog nothing yet forces. Carried over to attn11: cyrius
 ≥ 6.6.19, and two `expect_fb` lines → `run_shape` for rosnet ≥ 1.4.0. See

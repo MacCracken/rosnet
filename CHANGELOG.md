@@ -4,6 +4,51 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+## [1.4.3] - 2026-12-30
+
+Convolutions take a half to a third of their time where the kernel is strided, and in the backward pass at any stride.
+No API change, and the same bits.
+
+### Changed — faster, same bits
+
+- **`conv2d_fwd` and `conv2d_bwd` can work across the channels.** A strided window has no contiguous run along the row,
+  so with SW > 1 both ran scalar loops; and dW's sums run along the row at any stride, so there only the products were
+  packed. Three new passes put the channel innermost instead: forward and dW take a row step over the output channels for
+  each tap, dx one over a filter row times the input channels. The filters are copied to that order in blocks of 4,096
+  f64s on the stack (at most 66 KB): still no heap and no shared state, for a filter of any size.
+- **Which pass runs is chosen by shape**, fitted on 6,453 timings of old against new: strides 1 to 3, kernels 1×1 to 5×5,
+  1 to 32 channels each way, pictures from 7×7 to 48×64 and rows of 512. One output channel, 1×1 kernels at stride 1 and
+  the other shapes that do not gain keep the loops they had, at the same instruction count. Three shapes lose 3 to 5 µs:
+  7×7 at stride 3 with two output channels and a dx.
+- Measured on a Ryzen 7 5800H, both versions alternating in one session, median of 3 (`tests/rosnet.bcyr`):
+
+  | Row | 1.4.2 | now | |
+  |---|---:|---:|---:|
+  | `conv2d_fwd` stride 2, 8×8×28×28 → 8, 3×3 | 3.23 ms | 1.06 ms | 3.1× |
+  | `conv2d_bwd` stride 2, same layer (new row) | 6.29 ms | 2.03 ms | 3.1× |
+  | `conv2d_bwd` stride 1, same layer | 15.70 ms | 7.32 ms | 2.1× |
+  | `conv1d_bwd` 4×16×1024 → 16, K = 5 | 19.57 ms | 6.80 ms | 2.9× |
+  | training step (linear and conv, forward and backward) | 81.2 ms | 72.7 ms | 1.1× |
+
+  Every other row is within 8 % of what it was. With more channels the gain grows: 64 → 64 at stride 2 is 6.3× forward and
+  5.5× backward.
+- **In attn11 1.19.1**, `--vision` takes 16.4 s of processor time where it took 30.5 s, and `--hearing` 42.4 s where it took
+  55.1 s. Both print the same lines.
+
+### Added
+
+- **Tests for every block boundary** in `tests/rosnet.tcyr` (70 → 86 assertions): odd channel counts, 33 outputs, filters and dx in
+  several blocks, rows of 700, kernels of 2,000 and 4,160 taps, and the choices at stride 1. `tests/rosnet.fcyr` draws up to
+  40 channels each way; it drew at most 3. 17 planted faults are caught.
+
+### Verified
+
+- 0 of 43,666,425 output words differ from 1.4.2's over 6,000 random shapes on x86_64, and 0 of 3,427,879 over 500 on
+  aarch64 under qemu, with ±0, subnormals, very large values and ±Inf among the inputs.
+- The bundle compiles from cyrius 6.6.2 to 6.7.24, with the same results.
+- The suites of akshara, anukūlana, attn11, prajna, rupantara, tarka, tentib and vansh pass with this bundle as before (4,764
+  assertions), with the same output.
+
 ## [1.4.2] - 2026-12-21
 
 ### Changed

@@ -7,6 +7,11 @@
 # Stdlib (math/alloc/fmt/io) is auto-included via cyrius.cyml. The PRNG sampler
 # (rng_seed / rng_normal) comes from the tyche dependency — see t_randn.
 
+# f64_is_finite, rosnet's guard against a blow-up, is lib/math.cyr's since 1.5.0. Nothing
+# here calls it: this line is what makes `math` a leaf of the bundle, so that every
+# consumer has the name.
+include "lib/math.cyr"
+
 # Convenience: f64 from a small integer literal.
 fn ff(n): i64 { return f64_from(n); }
 
@@ -97,10 +102,9 @@ fn t_axpy(dst, src, a, n): i64 {
 # dst[i] += src[i]
 # Packed over a prefix: f64v_add is one addpd / fadd per element on every target
 # and f64v256_add one vaddpd (a single rounding, as f64_add), so the result is
-# bit-identical to the scalar loop wherever the split falls. The f64v builtins
-# have no scalar tail — they write whole lane groups — so the count passed is a
-# multiple of the lanes (2, or 4 on the AVX2 path, 1.4.1: ~1.6× at n = 768) and
-# the rest is added alone.
+# bit-identical to the scalar loop wherever the split falls. The builtins write
+# exactly the count they are given; it is a multiple of the lanes all the same (2,
+# or 4 on the AVX2 path, 1.4.1: ~1.6× at n = 768) and the rest is added alone.
 fn t_add_into(dst, src, n): i64 {
     var n2 = n - (n % 2);
     if (_rosnet_avx2() == 1) {
@@ -143,15 +147,6 @@ fn t_sum(p, n): i64 {
     var i = 0;
     while (i < n) { acc = f64_add(acc, load64(p + i * 8)); i = i + 1; }
     return acc;
-}
-
-# ---- robustness guard ------------------------------------------------------
-# 1 if x is a finite f64, 0 if it is NaN or +-Inf. Checked on the bit pattern
-# (exponent all-ones == Inf/NaN), since this toolchain's f64 comparisons are not
-# NaN-correct. Training/sims should stop, not silently corrupt, on a blow-up.
-fn f64_is_finite(x): i64 {
-    if (((x >> 52) & 0x7FF) == 0x7FF) { return 0; }
-    return 1;
 }
 
 # ---- random fill (bridges tyche -> tensor) ---------------------------------

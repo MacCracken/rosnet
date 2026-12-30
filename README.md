@@ -27,8 +27,8 @@ finite differences:
 zero-padding, hand-derived FD-gated gradients) + `conv1d_fwd`/`conv1d_bwd`
 (exact H=1 wrappers). The modality-axis / diffusion primitive.
 
-**Guards / init** — `f64_is_finite(x)` (bit-pattern NaN/Inf check),
-`t_randn(p, n, std)` (normal-fill; see dependency note).
+**Guards / init** — `f64_is_finite(x)` (bit-pattern NaN/Inf check, from the
+stdlib's `math` since 1.5.0), `t_randn(p, n, std)` (normal-fill; see dependency note).
 
 ## Dependency: tyche
 

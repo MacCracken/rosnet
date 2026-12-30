@@ -5,6 +5,10 @@
 
 ## Version
 
+**1.5.0 — 2026-12-30 (`f64_is_finite` from the stdlib).** rosnet no longer defines it: the bundle
+brings in `lib/math.cyr`, whose function of that name answers alike. No duplicate warning, and
+`--strict` builds. Consumer floor cyrius 6.7.21. The numbers are 1.4.4's.
+
 **1.4.4 — 2026-12-30 (dx of `linear_bwd` by blocks).** Up to 64 dx elements at once, from 8
 rows on: `linear_bwd` 64×768×768 takes 29.2 ms for 44.5, a training step 57.8 for 70.5, the
 same bits. No API change.
@@ -16,7 +20,7 @@ strided bench rows, 2.1× to 2.9× on the stride-1 backward rows, the same bits.
 
 **1.4.2 — 2026-12-21 (cyrius 6.7.24).** No source change: both bundles give the
 same bits on x86_64 and aarch64. A build with `lib/math.cyr` in scope warns that
-`f64_is_finite` is defined twice; the two answer alike.
+`f64_is_finite` is defined twice (until 1.5.0); the two answer alike.
 
 **1.4.1 — 2026-11-09 (AVX2 for the packed kernels).** `linear_fwd`, linear_bwd's
 dW, `t_scale` and `t_add_into` run 4 lanes wide on an AVX2 CPU (`vmulpd` +
@@ -71,9 +75,9 @@ the CPU oracle in attn11's 12-test GPU suite. **0.1.1** — scaffolded
 - **Cyrius pin**: `6.7.24` (in `cyrius.cyml [package].cyrius`), the last
   6.7.x release, since 2026-12-21 (1.4.2). `lib/` byte-matches the 6.7.24
   snapshot (124 files).
-- **Consumer floor**: the CPU bundle compiles (and matches the golden dump) at
-  cyrius 6.6.2; the GPU bundle needs **≥ 6.6.19** in the consumer (its
-  distlib-written `include "lib/mabda.cyr"` prelude fails on 6.6.2 – 6.6.18).
+- **Consumer floor**: cyrius **6.7.21** since 1.5.0, the first whose `math` defines
+  `f64_is_finite`. (1.4.x's CPU bundle compiles from 6.6.2; the GPU bundle by itself
+  needs 6.6.19.)
 - **Bump procedure:** edit the pin → `cyrius lib sync --full` (cyrius refuses a
   moved pin until this runs) → `cyrius deps` → if a git dep's tag moved, delete
   `cyrius.lock` and run `cyrius deps` again (the lock keeps the old pin
@@ -91,7 +95,7 @@ the CPU oracle in attn11's 12-test GPU suite. **0.1.1** — scaffolded
 ## Source
 
 - `src/tensor.cyr` — storage + BLAS-1 (`t_alloc`/`t_zero`/`t_fill`/`t_copy`,
-  `tget`/`tset`/`ff`, `t_axpy`/`t_add_into`/`t_scale`/`t_sum`, `f64_is_finite`,
+  `tget`/`tset`/`ff`, `t_axpy`/`t_add_into`/`t_scale`/`t_sum`,
   `t_randn`). `t_scale` / `t_add_into` packed (`f64v_scale` / `f64v_add`).
 - `src/linear.cyr` — dense matmul + gradient (`linear_fwd`/`linear_bwd`);
   `linear_fwd` and dW one `f64v_axpy` per row step; dx four chains, for up to 64
@@ -106,9 +110,9 @@ the CPU oracle in attn11's 12-test GPU suite. **0.1.1** — scaffolded
   `_gpu_dispatch` (sticky on failure); outputs read back after the last dispatch.
 - `src/main.cyr` — smoke demo (`main()` + `SYS_EXIT`; excluded from the bundle).
 
-CPU `[lib]` bundle → `dist/rosnet.cyr` (1294 lines, v1.4.4; sidecar
-`dist/rosnet.deps` = syscalls, string, fmt, alloc, simd); GPU profile →
-`dist/rosnet-gpu.cyr` (2551 lines, v1.4.4; sidecar = mabda, math, result,
+CPU `[lib]` bundle → `dist/rosnet.cyr` (1288 lines, v1.5.0; sidecar
+`dist/rosnet.deps` = syscalls, string, fmt, alloc, simd, math); GPU profile →
+`dist/rosnet-gpu.cyr` (2551 lines, v1.5.0; sidecar = mabda, math, result,
 ganita, syscalls, string). Regenerate with `cyrius distlib --all`; verify with
 `cyrius distlib --all --check`. Since 1.2.2 the GPU bundle needs no symbol from
 its consumer beyond mabda.
@@ -120,7 +124,7 @@ its consumer beyond mabda.
   known-answer, conv1d parity (fwd + bwd), storage, and every optimized kernel
   against the plain-loop oracles in `tests/reference.cyr`, on both the AVX2 and
   the SSE2 path (`_rosnet_force_sse2`, test-only), plus the two paths compared
-  bit for bit. **92/92** on x86_64, **101/101** on aarch64 (qemu; the linear cases
+  bit for bit. **95/95** on x86_64, **104/104** on aarch64 (qemu; the linear cases
   take the tolerance branch).
 - `tests/gpu_host.tcyr` — the GPU profile's host side, no device: cache
   capacity / full-cache behaviour, key fields, every SPIR-V builder within
@@ -157,7 +161,7 @@ Direct (declared in `cyrius.cyml`):
 
 ## Next
 
-Nothing is scheduled past 1.4.4. Next come the demand-gated 1.x minors
+Nothing is scheduled past 1.5.0. Next come the demand-gated 1.x minors
 (wideners, quantized dtypes, numerical releases, strided conv via a different
 layout) and a 2.0.0 backlog nothing yet forces. Carried over to attn11: cyrius
 ≥ 6.6.19, and two `expect_fb` lines → `run_shape` for rosnet ≥ 1.4.0. See

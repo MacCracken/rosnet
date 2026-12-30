@@ -70,7 +70,7 @@ produced from two NaN operands may carry either operand's payload.
 
 | Symbol | Contract |
 |--------|----------|
-| `f64_is_finite(x)` | 1 iff x is neither NaN nor ±Inf (bit-pattern check) |
+| `f64_is_finite(x)` | 1 iff x is neither NaN nor ±Inf (bit-pattern check). The stdlib's (`lib/math.cyr`) since 1.5.0; the bundle brings it in |
 | `t_randn(p, n, std)` | N(0, std²) fill via **tyche** `rng_normal` — the ONE symbol needing `[deps.tyche]`; seed with `rng_seed(s)` for reproducibility |
 
 ## GPU profile — `dist/rosnet-gpu.cyr` (`[lib.gpu]`, ADR 0001)

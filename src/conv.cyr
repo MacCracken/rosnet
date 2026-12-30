@@ -59,9 +59,8 @@ fn _conv_hi(i0, K, L): i64 {
 # acc += tmp (f64v_add). Both are a single rounding per element on every target,
 # exactly f64_mul then f64_add, and each output still sums its taps in
 # (ci, kh, kw) order, so the result is bit-identical to the scalar loops. The row
-# is processed in chunks of up to 128 outputs (two 1 KB fn-local buffers); the
-# f64v builtins write whole 2-lane pairs, so each call gets an even count and an
-# odd last element is done alone.
+# is processed in chunks of up to 128 outputs (two 1 KB fn-local buffers). Each call
+# gets an even count, and an odd last element is done alone.
 fn _conv2d_fwd_s1(x, Wf, b, y, N, Cin, H, W, Cout, KH, KW, SH, PH, PW, OH, OW): i64 {
     var acc[1024];                    # 128 f64 output accumulators (bytes, fn-local)
     var tmp[1024];                    # 128 f64 products

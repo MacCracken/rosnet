@@ -4,6 +4,28 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+## [1.5.0] - 2026-12-30
+
+### Changed
+
+- **Needs cyrius 6.7.21 or later.** 1.4.x compiled from 6.6.2. akshara, anukūlana, attn11, prajna, rupantara, tarka, tentib and
+  vansh are on 6.7.24.
+- **`f64_is_finite` is the stdlib's.** `lib/math.cyr` has defined it since cyrius 6.7.21, and rosnet defined it as well, so a build
+  with both warned `duplicate fn` and `--strict` refused it. rosnet's is gone. The bundle brings in `math`, a new leaf in
+  `dist/rosnet.deps`, so the name is there as before, also for a consumer that does not list `math`. The two gave the same answer
+  for 20,000,000 values, a quarter of them infinities and NaNs.
+- Nothing else in the API changed, and no output bit moves.
+
+### Added
+
+- Tests for `f64_is_finite` at both infinities, NaNs of either sign and the largest f64 (92 → 95 assertions). Only the number
+  1 was tested.
+
+### Fixed
+
+- Four comments said that the packed builtins write whole lane groups. Since cyrius 6.7.19 they write exactly the count they
+  are given.
+
 ## [1.4.4] - 2026-12-30
 
 The backward pass of the matrix product takes a third less time. No API change, and the same bits.

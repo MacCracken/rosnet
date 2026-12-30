@@ -40,41 +40,6 @@ on x86_64, unless the item says more.
 
 ## Start here
 
-### 1. Stop defining `f64_is_finite` twice
-
-**Today.** The stdlib's `math` has defined the same name since cyrius 6.7.21.
-Every build with both in scope warns, and `--strict` refuses the pair (CHANGELOG
-1.4.2). The two answer alike.
-
-**Approach.** Delete the copy in `src/tensor.cyr` and make `math` a leaf of the
-CPU bundle, so the name stays available. A guard is not possible: `lib/math.cyr`
-defines no marker to test. The name is in the frozen API, so the CHANGELOG must
-say that it now comes from the stdlib, and that `math` is a new leaf in
-`dist/rosnet.deps`.
-
-**Needs** the maintainer's agreement to a floor of cyrius 6.7.21; the CPU bundle
-compiles from 6.6.2 today. All eight consumers already list `math` and pin
-6.7.24.
-
-**With the new floor**, correct four comments that say the packed builtins have
-no scalar tail or write whole lane groups. Since cyrius 6.7.19 they write exactly
-the count they are given. The comments are above `t_add_into` in
-`src/tensor.cyr`, in the SIMD note and above `_ln_ones_init` in `src/linear.cyr`,
-and above `_conv2d_fwd_s1` in `src/conv.cyr`. Leave the `n4` split where it is:
-ADR 0002 fixes it.
-
-**First step.** Remove the function and write `include "lib/math.cyr"` at the top
-of `src/tensor.cyr`. The include is needed: nothing in the bundle calls
-`f64_is_finite`, so without it `cyrius distlib` leaves `math` out of
-`dist/rosnet.deps`, and the name is gone for a consumer that does not list `math`.
-Tried in a scratch copy on 2026-12-22: `math` appears in the sidecar, and a small
-consumer builds with `--strict`, which refuses the shipped bundle.
-
-**Done when.** A consumer builds with `--strict` and no duplicate warning, and
-all eight consumer suites pass unchanged.
-
-## After that
-
 ### A register-blocked, packed kernel for `linear_fwd` and dW, same bits
 
 **Today.** `linear_fwd` does about 3 G multiply-adds a second. A C model of the

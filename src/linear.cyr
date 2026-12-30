@@ -26,9 +26,8 @@
 # two roundings). On aarch64 every packed multiply-add (f64v_axpy, f64v_fmadd)
 # lowers to a fused FMLA — one rounding — so there the vector body and the
 # scalar tail round differently and results differ from x86_64 in the last bits.
-# n4 = N rounded down to a multiple of 4 (the 1.2.1 split, kept so every element
-# takes the same path as before); the f64v builtins have no scalar tail and
-# write whole 2-lane pairs, so the count passed must stay even.
+# n4 = N rounded down to a multiple of 4: the 1.2.1 split, kept so every element
+# takes the same path as before (ADR 0002). The builtins would take any count.
 # 1.4.1: on an AVX2 CPU the AXPY runs 4 lanes wide (see _ln_ones_init) — same bits.
 
 # Ones for the AVX2 broadcast (module scope: 128 slots = 1 KB), filled on first use.
@@ -43,7 +42,7 @@ var _ln_ones_ready = 0;
 # so it is bit-identical to f64v_axpy's mulpd + addpd. (As everywhere, a NaN made
 # from two NaN operands may carry the other operand's payload.) The path is chosen
 # once per call; without AVX2, and always on aarch64 (simd_has_avx2() is 0 there),
-# it is f64v_axpy. The f64v256 builtins write whole 4-lane groups, which n4 is.
+# it is f64v_axpy.
 fn _ln_ones_init(): i64 {
     if (_ln_ones_ready == 0) {
         var q = 0;

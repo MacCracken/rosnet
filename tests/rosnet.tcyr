@@ -128,7 +128,11 @@ fn main() {
     t_fill(w, 4, f64_from(1));
     t_axpy(v, w, f64_from(2), 4);               # v += 2*w -> [8,8,8,8]
     assert_eq(t_sum(v, 4), f64_from(32), "t_axpy a=2");
+    # the stdlib's since 1.5.0, and still in docs/api.md
     assert(f64_is_finite(f64_from(1)) == 1, "finite ok");
+    assert(f64_is_finite(0xFFEFFFFFFFFFFFFF) == 1, "the largest f64, negative, is finite");
+    assert((f64_is_finite(0x7FF0000000000000) + f64_is_finite(0xFFF0000000000000)) == 0, "+Inf and -Inf are not");
+    assert((f64_is_finite(0x7FF8000000000000) + f64_is_finite(0xFFF0000000000001)) == 0, "a NaN of either sign is not");
 
     # ---- linear: analytic backward vs central finite differences ----
     test_group("linear grad-check");
